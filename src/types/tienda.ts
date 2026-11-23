@@ -11,4 +11,8 @@ export interface Tienda {
   tiene_woocommerce: boolean;
   orders_last_check: Date | null;
   activo: boolean;
+  tiene_precio_mayorista?: boolean;
+  catalogo_api_token?: string | null;
+  wp_user?: string | null;
+  wp_app_password?: string | null;
 }

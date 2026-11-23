@@ -26,3 +26,5 @@ dist-ssr
 .env.development
 pedidos
 .env.production
+schema_database_nueva.sql
+DOCUMENTACION_PROYECTO.md

@@ -4,27 +4,23 @@ import { pool } from '../../../config/db';
 export async function getProductoByCodigo(req: Request, res: Response): Promise<void> {
   const tienda_id = (req as any).tienda_id;
   const { codigo } = req.params;
- 
 
   try {
     const { rows } = await pool.query(`
       SELECT
-        p.codigo,
-        p.nombre,
-        p.descripcion,
-        p.rubro,
-        p.tiene_imagen,
-        p.activo,
-        pv.precio,
-        pv.precio_descuento,
-        pv.stock,
-        pv.codigo_barras
-      FROM productos p
-      LEFT JOIN producto_variantes pv ON pv.producto_codigo = p.codigo
-        AND pv.tienda_id = p.tienda_id
-        AND pv.activo = TRUE
-      WHERE p.tienda_id = $1
-        AND p.codigo = $2
+        codigo,
+        nombre,
+        descripcion,
+        rubro,
+        tiene_imagen,
+        activo,
+        precio,
+        precio_descuento,
+        precio_mayorista,
+        stock,
+        codigo_barras
+      FROM productos
+      WHERE tienda_id = $1 AND codigo = $2
       LIMIT 1
     `, [tienda_id, codigo]);
 
@@ -41,35 +37,32 @@ export async function getProductoByCodigo(req: Request, res: Response): Promise<
 
 export async function getProductoByCodigoBarras(req: Request, res: Response): Promise<void> {
   const tienda_id = (req as any).tienda_id;
-
   const { codigo_barras } = req.params;
 
   try {
     const { rows } = await pool.query(`
       SELECT
-        p.codigo,
-        p.nombre,
-        p.descripcion,
-        p.rubro,
-        p.tiene_imagen,
-        p.activo,
-        pv.precio,
-        pv.precio_descuento,
-        pv.stock,
-        pv.codigo_barras
-      FROM productos p
-      LEFT JOIN producto_variantes pv ON pv.producto_codigo = p.codigo
-        AND pv.tienda_id = p.tienda_id
-        AND pv.activo = TRUE
-      WHERE p.tienda_id = $1
-        AND p.codigo = $2
+        codigo,
+        nombre,
+        descripcion,
+        rubro,
+        tiene_imagen,
+        activo,
+        precio,
+        precio_descuento,
+        precio_mayorista,
+        stock,
+        codigo_barras
+      FROM productos
+      WHERE tienda_id = $1 AND codigo_barras = $2
       LIMIT 1
     `, [tienda_id, codigo_barras]);
+
     if (rows.length === 0) {
       res.status(404).json({ error: 'Producto no encontrado' });
       return;
     }
-//BUsca por codigo 
+
     res.json({ producto: rows[0] });
   } catch (err) {
     res.status(500).json({ error: 'Error interno' });
@@ -84,24 +77,22 @@ export async function getProductos(req: Request, res: Response): Promise<void> {
   try {
     const { rows } = await pool.query(`
       SELECT
-        p.codigo,
-        p.nombre,
-        p.descripcion,
-        p.rubro,
-        p.tiene_imagen,
-        p.activo,
-        pv.precio,
-        pv.precio_descuento,
-        pv.stock,
-        pv.codigo_barras
-      FROM productos p
-      LEFT JOIN producto_variantes pv ON pv.producto_codigo = p.codigo
-        AND pv.tienda_id = p.tienda_id
-        AND pv.activo = TRUE
-      WHERE p.tienda_id = $1
-        AND p.activo = TRUE
-        ${rubro ? 'AND p.rubro = $4' : ''}
-      ORDER BY p.nombre ASC
+        codigo,
+        nombre,
+        descripcion,
+        rubro,
+        tiene_imagen,
+        activo,
+        precio,
+        precio_descuento,
+        precio_mayorista,
+        stock,
+        codigo_barras
+      FROM productos
+      WHERE tienda_id = $1
+        AND activo = TRUE
+        ${rubro ? 'AND rubro = $4' : ''}
+      ORDER BY nombre ASC
       LIMIT $2 OFFSET $3
     `, rubro ? [tienda_id, limit, offset, rubro] : [tienda_id, limit, offset]);
 

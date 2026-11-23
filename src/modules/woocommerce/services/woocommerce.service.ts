@@ -299,11 +299,16 @@ export async function uploadProductImage(
   mimeType: string,
   fileName: string
 ): Promise<void> {
+  // Autenticación: si tiene contraseña de aplicación de WP usa wp_user:wp_app_password, sino usa las claves de WC
+  const mediaAuth = (tienda.wp_user && tienda.wp_app_password)
+    ? Buffer.from(`${tienda.wp_user}:${tienda.wp_app_password.replace(/\s+/g, '')}`).toString('base64')
+    : Buffer.from(`${tienda.wc_consumer_key}:${tienda.wc_consumer_secret}`).toString('base64');
+
   // Primero subimos la imagen a la Media Library de WordPress
   const mediaRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media`, {
     method: 'POST',
     headers: {
-      ...getHeaders(tienda),
+      'Authorization': `Basic ${mediaAuth}`,
       'Content-Disposition': `attachment; filename="${fileName}"`,
       'Content-Type': mimeType,
     },

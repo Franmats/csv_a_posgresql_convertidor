@@ -31,6 +31,7 @@ export async function getStatus(req: Request, res: Response): Promise<void> {
 
 export async function getErrores(req: Request, res: Response): Promise<void> {
   try {
+    // En getErrores (líneas 34-49):
     const { rows } = await pool.query(`
       SELECT
         t.nombre as tienda,
@@ -39,11 +40,10 @@ export async function getErrores(req: Request, res: Response): Promise<void> {
         wp.error_message,
         wp.updated_at,
         p.tipo,
-        pv.sku
+        p.sku
       FROM woocommerce_products wp
       JOIN tiendas t ON t.id = wp.tienda_id
       JOIN productos p ON p.codigo = wp.producto_codigo AND p.tienda_id = wp.tienda_id
-      LEFT JOIN producto_variantes pv ON pv.id = wp.variante_id
       WHERE wp.sync_status = 'error'
       ORDER BY wp.updated_at DESC
       LIMIT 50
@@ -84,17 +84,17 @@ export async function getProductosError(req: Request, res: Response): Promise<vo
   const { tienda_id } = req.params;
 
   try {
+    // En getProductosError (líneas 87-101):
     const { rows } = await pool.query(`
       SELECT
         wp.producto_codigo,
         p.nombre,
         p.tipo,
-        pv.sku,
+        p.sku,
         wp.error_message,
         wp.updated_at
       FROM woocommerce_products wp
       JOIN productos p ON p.codigo = wp.producto_codigo AND p.tienda_id = wp.tienda_id
-      LEFT JOIN producto_variantes pv ON pv.id = wp.variante_id
       WHERE wp.tienda_id = $1
         AND wp.sync_status = 'error'
       ORDER BY wp.updated_at DESC

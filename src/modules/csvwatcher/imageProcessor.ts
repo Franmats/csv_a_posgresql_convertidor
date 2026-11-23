@@ -32,7 +32,7 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<vo
 
     // Verificar que el producto existe en WooCommerce
     const { rows: wcProduct } = await pool.query(
-      'SELECT woocommerce_id FROM woocommerce_products WHERE tienda_id = $1 AND producto_codigo = $2 AND variante_id IS NULL',
+      'SELECT woocommerce_id FROM woocommerce_products WHERE tienda_id = $1 AND producto_codigo = $2',
       [tienda.id, codigo]
     );
 
@@ -71,9 +71,9 @@ function getMimeType(ext: string): string {
   switch (ext) {
     case '.jpg':
     case '.jpeg': return 'image/jpeg';
-    case '.png':  return 'image/png';
+    case '.png': return 'image/png';
     case '.webp': return 'image/webp';
-    case '.gif':  return 'image/gif';
-    default:      return 'image/jpeg';
+    case '.gif': return 'image/gif';
+    default: return 'image/jpeg';
   }
 }

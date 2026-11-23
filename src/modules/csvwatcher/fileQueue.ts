@@ -1,47 +1,64 @@
+import fs from 'fs';
 import path from 'path';
 import { Tienda } from '../../types/tienda';
 import { processFile } from './fileProcessor';
 
-interface QueueItem {
-  filePath: string;
+interface Job {
+  id: string;
   tienda: Tienda;
+  tempFilePath: string;
+  originalFileName: string;
 }
 
-let queue: QueueItem[] = [];
-let processing = false;
+let queue: Job[] = [];
+let isProcessing = false;
 
 export function enqueueFile(filePath: string, tienda: Tienda): void {
-  queue.push({ filePath, tienda });
-  sortQueue();
-  processQueue();
-}
+  if (!fs.existsSync(filePath)) return;
 
-function sortQueue(): void {
-  queue.sort((a, b) => {
-    const aName = path.basename(a.filePath);
-    const bName = path.basename(b.filePath);
-    return extractTime(aName) - extractTime(bName);
-  });
-}
+  const dir = path.dirname(filePath);
+  const originalName = path.basename(filePath);
 
-function extractTime(name: string): number {
-  const match = name.match(/_(\d{6})\.csv$/);
-  return match ? parseInt(match[1]) : 0;
-}
+  // Renombrado instantáneo a staging: libera articulos.csv de inmediato para el ERP
+  const uniqueName = `staging_${Date.now()}_t${tienda.id}_${originalName}`;
+  const stagingPath = path.join(dir, uniqueName);
 
-async function processQueue(): Promise<void> {
-  if (processing) return;
-  if (queue.length === 0) return;
-
-  processing = true;
-
-  const item = queue.shift()!;
   try {
-    await processFile(item.filePath, item.tienda);
+    fs.renameSync(filePath, stagingPath);
   } catch (err) {
-    console.error(`[CsvWatcher][${item.tienda.nombre}] Error procesando:`, err);
+    console.error(`[Queue][${tienda.nombre}] Error al mover a staging:`, err);
+    return;
   }
 
-  processing = false;
-  processQueue();
+  queue.push({
+    id: `${tienda.id}-${Date.now()}`,
+    tienda,
+    tempFilePath: stagingPath,
+    originalFileName: originalName,
+  });
+
+  console.log(`[Queue] Archivo de [${tienda.nombre}] encolado. Pendientes en cola: ${queue.length}`);
+  dispatch();
+}
+
+async function dispatch(): Promise<void> {
+  if (isProcessing) return;
+  if (queue.length === 0) return;
+
+  isProcessing = true;
+  const job = queue.shift()!;
+
+  try {
+    console.log(`[Queue] Procesando: [${job.tienda.nombre}] ${job.originalFileName}`);
+    await processFile(job.tempFilePath, job.tienda);
+    console.log(`[Queue] Completado: [${job.tienda.nombre}] ${job.originalFileName}`);
+  } catch (err) {
+    console.error(`[Queue] Error procesando [${job.tienda.nombre}]:`, err);
+  } finally {
+    if (fs.existsSync(job.tempFilePath)) {
+      try { fs.unlinkSync(job.tempFilePath); } catch { }
+    }
+    isProcessing = false;
+    dispatch(); // Procesa el siguiente archivo en cola
+  }
 }

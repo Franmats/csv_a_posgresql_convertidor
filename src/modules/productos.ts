@@ -12,13 +12,20 @@ import { updateOrderStatus } from './woocommerce/services/woocommerce.service';
 export async function bulkArticulos(filePath: string, tienda: Tienda): Promise<void> {
   const cols = detectColumns(filePath);
 
-  if (cols !== 7 && cols !== 8) {
-    throw new Error(`Formato inválido: ${cols} columnas (se esperan 7 u 8).`);
+  if (cols < 7 || cols > 9) {
+    throw new Error(`Formato inválido: ${cols} columnas (se esperan 7, 8 o 9).`);
   }
 
-  const copyColumns = cols === 8
-    ? 'codigo, nombre, descripcion, codigo_barras, precio, precio_descuento, stock, rubro'
-    : 'codigo, nombre, codigo_barras, precio, precio_descuento, stock, rubro';
+  let copyColumns: string;
+  if (cols === 9) {
+    copyColumns = 'codigo, nombre, descripcion, codigo_barras, precio, precio_descuento, stock, rubro, precio_mayorista';
+  } else if (cols === 8) {
+    copyColumns = tienda.tiene_precio_mayorista
+      ? 'codigo, nombre, codigo_barras, precio, precio_descuento, stock, rubro, precio_mayorista'
+      : 'codigo, nombre, descripcion, codigo_barras, precio, precio_descuento, stock, rubro';
+  } else {
+    copyColumns = 'codigo, nombre, codigo_barras, precio, precio_descuento, stock, rubro';
+  }
 
   const client = await pool.connect();
 
@@ -34,7 +41,8 @@ export async function bulkArticulos(filePath: string, tienda: Tienda): Promise<v
         precio           TEXT,
         precio_descuento TEXT,
         stock            TEXT,
-        rubro            TEXT
+        rubro            TEXT,
+        precio_mayorista TEXT
       ) ON COMMIT DROP
     `);
 
@@ -49,72 +57,62 @@ export async function bulkArticulos(filePath: string, tienda: Tienda): Promise<v
 
     await pipeline(convertStream, copyStream);
 
-
-    // 1. Upsert productos
+    // Upsert directo en productos (Simple + Mayorista opcional)
     await client.query(`
-      INSERT INTO productos (tienda_id, codigo, nombre, descripcion, tipo, rubro, activo)
+      INSERT INTO productos (
+        tienda_id, codigo, sku, nombre, descripcion, codigo_barras,
+        precio, precio_descuento, precio_mayorista, stock, rubro, tipo, activo
+      )
       SELECT DISTINCT ON (codigo)
-        $1, codigo, nombre,
+        $1,
+        codigo,
+        codigo,
+        nombre,
         NULLIF(descripcion, ''),
-        'simple',
+        NULLIF(codigo_barras, ''),
+        COALESCE(NULLIF(precio, '')::numeric, 0),
+        CASE WHEN precio_descuento = precio THEN NULL
+             ELSE NULLIF(precio_descuento, '')::numeric
+        END,
+        COALESCE(NULLIF(precio_mayorista, '')::numeric, 0),
+        COALESCE(NULLIF(stock, '')::integer, 0),
         NULLIF(rubro, ''),
+        'simple',
         TRUE
       FROM tmp_articulos
+      WHERE codigo != ''
       ORDER BY codigo
       ON CONFLICT (tienda_id, codigo) DO UPDATE SET
-        nombre      = EXCLUDED.nombre,
-        descripcion = EXCLUDED.descripcion,
-        rubro       = EXCLUDED.rubro,
-        activo      = TRUE,
-        updated_at  = CASE
+        nombre           = EXCLUDED.nombre,
+        descripcion      = EXCLUDED.descripcion,
+        codigo_barras    = EXCLUDED.codigo_barras,
+        precio           = EXCLUDED.precio,
+        precio_descuento = EXCLUDED.precio_descuento,
+        precio_mayorista = CASE 
+          WHEN EXCLUDED.precio_mayorista > 0 THEN EXCLUDED.precio_mayorista 
+          ELSE productos.precio_mayorista 
+        END,
+        stock            = EXCLUDED.stock,
+        rubro            = EXCLUDED.rubro,
+        activo           = TRUE,
+        updated_at       = CASE
           WHEN
-            productos.nombre      IS DISTINCT FROM EXCLUDED.nombre OR
-            productos.descripcion IS DISTINCT FROM EXCLUDED.descripcion OR
-            productos.rubro       IS DISTINCT FROM EXCLUDED.rubro OR
-            productos.activo      IS DISTINCT FROM TRUE
+            productos.nombre           IS DISTINCT FROM EXCLUDED.nombre OR
+            productos.descripcion      IS DISTINCT FROM EXCLUDED.descripcion OR
+            productos.codigo_barras    IS DISTINCT FROM EXCLUDED.codigo_barras OR
+            productos.precio           IS DISTINCT FROM EXCLUDED.precio OR
+            productos.precio_descuento IS DISTINCT FROM EXCLUDED.precio_descuento OR
+            (EXCLUDED.precio_mayorista > 0 AND productos.precio_mayorista IS DISTINCT FROM EXCLUDED.precio_mayorista) OR
+            productos.stock            IS DISTINCT FROM EXCLUDED.stock OR
+            productos.rubro            IS DISTINCT FROM EXCLUDED.rubro OR
+            productos.activo           IS DISTINCT FROM TRUE
           THEN NOW()
           ELSE productos.updated_at
         END
     `, [tienda.id]);
 
-    // 2. Upsert variante única por producto
-    await client.query(`
-      INSERT INTO producto_variantes
-        (tienda_id, producto_codigo, sku, codigo_barras, atributos, precio, precio_descuento, stock, activo)
-      SELECT DISTINCT ON (codigo)
-        $1, codigo, codigo,
-        NULLIF(codigo_barras, ''),
-        '{}'::jsonb,
-        precio::numeric,
-        CASE WHEN precio_descuento = precio THEN NULL
-             ELSE NULLIF(precio_descuento, '')::numeric
-        END,
-        stock::integer,
-        TRUE
-      FROM tmp_articulos
-      WHERE precio != '' AND stock != ''
-      ORDER BY codigo
-      ON CONFLICT (tienda_id, producto_codigo, sku) WHERE sku IS NOT NULL DO UPDATE SET
-        codigo_barras    = EXCLUDED.codigo_barras,
-        precio           = EXCLUDED.precio,
-        precio_descuento = EXCLUDED.precio_descuento,
-        stock            = EXCLUDED.stock,
-        activo           = TRUE,
-        updated_at       = CASE
-          WHEN
-            producto_variantes.precio           IS DISTINCT FROM EXCLUDED.precio OR
-            producto_variantes.precio_descuento IS DISTINCT FROM EXCLUDED.precio_descuento OR
-            producto_variantes.stock            IS DISTINCT FROM EXCLUDED.stock OR
-            producto_variantes.codigo_barras    IS DISTINCT FROM EXCLUDED.codigo_barras OR
-            producto_variantes.activo           IS DISTINCT FROM TRUE
-          THEN NOW()
-          ELSE producto_variantes.updated_at
-        END
-    `, [tienda.id]);
-
-
     await client.query('COMMIT');
-    console.log(`[CsvWatcher][${tienda.nombre}] Bulk articulos completado (${cols} columnas).`);
+    console.log(`[CsvWatcher][${tienda.nombre}] Bulk artículos completado (${cols} columnas).`);
 
   } catch (err) {
     await client.query('ROLLBACK');
@@ -139,99 +137,32 @@ function detectColumns(filePath: string): number {
   }
   return cols;
 }
-// ─── UPDATE INDIVIDUAL ────────────────────────────────────────
 
-export async function processProductoFile(filePath: string, tienda: Tienda): Promise<void> {
-  const fileName = filePath.split('/').pop()!;
-  const match = fileName.match(/^update_(.+)_(\d{6})\.csv$/);
-
-  if (!match) throw new Error('Formato inválido');
-
-  const codigo = match[1];
-  const buffer = fs.readFileSync(filePath);
-  const content = iconv.decode(buffer, 'win1252').trim();
-  const lines = content.split('\n').filter(l => l.trim());
-
-  if (lines.length < 1) throw new Error('CSV vacío');
-
-  const values = lines[0].split(',').map(v => v.trim());
-  const [nombre, descripcion, codigo_barras, precio, precio_descuento, stock, rubro] = values;
-
-  await pool.query(`
-    INSERT INTO productos (tienda_id, codigo, nombre, descripcion, tipo, rubro, activo)
-    VALUES ($1, $2, $3, $4, 'simple', $5, TRUE)
-    ON CONFLICT (tienda_id, codigo) DO UPDATE SET
-      nombre      = EXCLUDED.nombre,
-      descripcion = EXCLUDED.descripcion,
-      rubro       = EXCLUDED.rubro,
-      activo      = TRUE,
-      updated_at  = CASE
-        WHEN
-          productos.nombre        IS DISTINCT FROM EXCLUDED.nombre OR
-          productos.descripcion   IS DISTINCT FROM EXCLUDED.descripcion OR
-          productos.rubro         IS DISTINCT FROM EXCLUDED.rubro OR
-          productos.activo        IS DISTINCT FROM TRUE
-        THEN NOW()
-        ELSE productos.updated_at
-      END
-  `, [tienda.id, codigo, nombre, descripcion || null, rubro || null]);
-
-  await pool.query(`
-    INSERT INTO producto_variantes
-      (tienda_id, producto_codigo, sku, codigo_barras, atributos, precio, precio_descuento, stock, activo)
-    VALUES ($1, $2, $2, $3, '{}'::jsonb, $4, $5, $6, TRUE)
-    ON CONFLICT (tienda_id, producto_codigo, sku) WHERE sku IS NOT NULL DO UPDATE SET
-      codigo_barras    = EXCLUDED.codigo_barras,
-      precio           = EXCLUDED.precio,
-      precio_descuento = EXCLUDED.precio_descuento,
-      stock            = EXCLUDED.stock,
-      activo           = TRUE,
-      updated_at       = CASE
-        WHEN
-          producto_variantes.precio           IS DISTINCT FROM EXCLUDED.precio OR
-          producto_variantes.precio_descuento IS DISTINCT FROM EXCLUDED.precio_descuento OR
-          producto_variantes.stock            IS DISTINCT FROM EXCLUDED.stock OR
-          producto_variantes.activo           IS DISTINCT FROM TRUE
-        THEN NOW()
-        ELSE producto_variantes.updated_at
-      END
-  `, [
-    tienda.id,
-    codigo,
-    codigo_barras || null,
-    parseFloat(precio) || 0,
-    precio_descuento && precio_descuento !== precio ? parseFloat(precio_descuento) : null,
-    parseInt(stock) || 0,
-  ]);
-
-  console.log(`[CsvWatcher][${tienda.nombre}] Producto ${codigo} actualizado.`);
-}
-
-// ─── DELETE ───────────────────────────────────────────────────
-
+// ─── DESACTIVAR PRODUCTO ──────────────────────────────────────
 export async function deleteProducto(filePath: string, tienda: Tienda): Promise<void> {
-  const fileName = filePath.split('/').pop()!;
-  const match = fileName.match(/^delete_(.+)\.csv$/);
+  const fileName = path.basename(filePath);
+  const match = fileName.match(/delete_([^\.]+)\.csv$/);
 
-  if (!match) throw new Error('Formato inválido');
+  if (!match) throw new Error('Formato inválido de delete: se esperaba delete_[codigo].csv');
 
   const codigo = match[1];
 
-  await pool.query(`
-    UPDATE productos SET activo = FALSE, updated_at = NOW()
+  const { rowCount } = await pool.query(`
+    UPDATE productos 
+    SET activo = FALSE, updated_at = NOW()
     WHERE tienda_id = $1 AND codigo = $2
   `, [tienda.id, codigo]);
 
-  await pool.query(`
-    UPDATE producto_variantes SET activo = FALSE, updated_at = NOW()
-    WHERE tienda_id = $1 AND producto_codigo = $2
-  `, [tienda.id, codigo]);
+  if (rowCount === 0) {
+    console.warn(`[CsvWatcher][${tienda.nombre}] Producto a desactivar ${codigo} no encontrado en la DB.`);
+    return;
+  }
 
-  console.log(`[CsvWatcher][${tienda.nombre}] Producto ${codigo} desactivado.`);
+  console.log(`[CsvWatcher][${tienda.nombre}] Producto ${codigo} desactivado en DB (pasará a borrador en WooCommerce).`);
 }
 
 // ─── INVOICED ─────────────────────────────────────────────────
-
+// Si se usa
 export async function markAsInvoiced(filePath: string, tienda: Tienda): Promise<void> {
   const fileName = path.basename(filePath);
   const match = fileName.match(/^invoiced_(\d+)\.txt$/);

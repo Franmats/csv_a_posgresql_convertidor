@@ -3,8 +3,9 @@ import { pool } from '../../config/db';
 import { Tienda } from '../../types/tienda';
 import { enqueueFile } from './fileQueue';
 import { processImage } from './imageProcessor';
-import path from 'path/win32';
+import path from 'path';
 import fs from 'fs';
+
 export async function startCsvWatchers(): Promise<void> {
   const { rows: tiendas } = await pool.query<Tienda>(
     'SELECT * FROM tiendas WHERE activo = TRUE'
@@ -13,6 +14,7 @@ export async function startCsvWatchers(): Promise<void> {
   console.log(`[CsvWatcher] ${tiendas.length} tiendas activas encontradas.`);
 
   for (const tienda of tiendas) {
+    // ── Watcher de CSVs y Facturación ─────────────────────────
     const watcher = chokidar.watch(tienda.csv_watch_dir, {
       ignoreInitial: true,
       awaitWriteFinish: {
@@ -21,25 +23,39 @@ export async function startCsvWatchers(): Promise<void> {
       },
     });
 
-    watcher.on('add', (filePath) => {
+    const handleFile = (filePath: string) => {
+      // Ignora archivos temporales creados por el sistema de cola
+      if (path.basename(filePath).startsWith('staging_')) return;
       enqueueFile(filePath, tienda);
-    });
+    };
 
-    // Watcher de imágenes
+    // Escucha tanto creación como sobreescritura del ERP
+    watcher.on('add', handleFile);
+    watcher.on('change', handleFile);
+
+    // ── Watcher de Imágenes ───────────────────────────────────
     const imageWatcher = chokidar.watch(tienda.images_dir, {
       ignoreInitial: true,
-      awaitWriteFinish: { stabilityThreshold: 2000, pollInterval: 100 },
+      awaitWriteFinish: {
+        stabilityThreshold: 2000,
+        pollInterval: 100
+      },
     });
+
     imageWatcher.on('add', (filePath) => processImage(filePath, tienda));
+
+    // Barrido periódico de imágenes cada 60 segundos
     setInterval(async () => {
       try {
+        if (!fs.existsSync(tienda.images_dir)) return;
         const files = fs.readdirSync(tienda.images_dir);
         for (const file of files) {
           const filePath = path.join(tienda.images_dir, file);
           await processImage(filePath, tienda);
         }
-      } catch {}
+      } catch { }
     }, 60_000);
-   /*  console.log(`[CsvWatcher][${tienda.nombre}] Watching: ${tienda.csv_watch_dir}`); */
+
+    console.log(`[CsvWatcher][${tienda.nombre}] Vigilando CSV: ${tienda.csv_watch_dir}`);
   }
 }

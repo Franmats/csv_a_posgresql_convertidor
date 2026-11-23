@@ -20,6 +20,7 @@ interface ProductoRow {
   rubro: string | null;
   precio: number;
   precio_descuento: number | null;
+  precio_mayorista: number | null;
   stock: number;
   codigo_barras: string | null;
   activo: boolean;
@@ -27,7 +28,36 @@ interface ProductoRow {
 
 const MAX_RETRIES = 3;
 const RETRY_DELAYS = [5000, 15000, 30000];
+export async function syncWholesalePrice(tienda: Tienda, producto: ProductoRow): Promise<void> {
+  if (!tienda.tiene_precio_mayorista || !tienda.catalogo_api_token) return;
 
+  const url = `${tienda.wc_url.replace(/\/$/, '')}/wp-json/catalogo-api/v1/producto`;
+
+  const payload = {
+    sku: producto.codigo,
+    nombre: producto.nombre,
+    precio_minorista: producto.precio.toString(),
+    precio_oferta: producto.precio_descuento ? producto.precio_descuento.toString() : '',
+    precio_mayorista: (producto.precio_mayorista || 0).toString(),
+    stock: producto.stock,
+  };
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Catalogo-Token': tienda.catalogo_api_token,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Catalogo API Wholesale error: ${res.status} - ${errText}`);
+  }
+
+  console.log(`[Wholesale][${tienda.nombre}] Precio mayorista sincronizado para SKU: ${producto.codigo}`);
+}
 async function withRetry<T>(fn: () => Promise<T>, context: string, tienda: Tienda): Promise<T> {
   let lastError: Error = new Error('Unknown error');
 
@@ -109,35 +139,31 @@ export async function syncPendingProducts(tienda: Tienda): Promise<void> {
   console.log(`[WCSync][${tienda.nombre}] Iniciando proceso de sincronización...`);
   console.log(`======================================================`);
 
-  // Toma los datos del producto y su variante (precio, stock, barras).
-  // Evalúa el estado activo general combinando el producto y la variante.
+
   const { rows } = await pool.query<ProductoRow>(`
-    SELECT DISTINCT ON (p.codigo)
+    SELECT
       p.id,
       p.tienda_id,
       p.codigo,
       p.nombre,
       p.descripcion,
       p.rubro,
-      (p.activo AND pv.activo) AS activo,
-      pv.precio,
-      pv.precio_descuento,
-      pv.stock,
-      pv.codigo_barras
+      p.activo,
+      p.precio,
+      p.precio_descuento,
+      p.precio_mayorista,
+      p.stock,
+      p.codigo_barras
     FROM productos p
-    INNER JOIN producto_variantes pv ON pv.producto_codigo = p.codigo 
-      AND pv.tienda_id = p.tienda_id
     LEFT JOIN woocommerce_products wp ON wp.producto_codigo = p.codigo
       AND wp.tienda_id = p.tienda_id
-      AND wp.variante_id IS NULL
     WHERE p.tienda_id = $1
       AND (
         wp.producto_codigo IS NULL
         OR p.updated_at > wp.last_synced_at
-        OR pv.updated_at > wp.last_synced_at
         OR wp.sync_status = 'error'
       )
-    ORDER BY p.codigo, pv.updated_at DESC
+    ORDER BY p.updated_at DESC
     LIMIT 50
   `, [tienda.id]);
 
@@ -182,9 +208,9 @@ async function syncProducto(tienda: Tienda, producto: ProductoRow): Promise<void
     console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] Registrando estado 'error' en woocommerce_products...`);
     await pool.query(`
       INSERT INTO woocommerce_products
-        (tienda_id, producto_codigo, variante_id, woocommerce_id, sync_status, error_message)
-      VALUES ($1, $2, NULL, 0, 'error', $3)
-      ON CONFLICT (tienda_id, producto_codigo, variante_id) DO UPDATE
+        (tienda_id, producto_codigo, woocommerce_id, sync_status, error_message)
+      VALUES ($1, $2, 0, 'error', $3)
+      ON CONFLICT (tienda_id, producto_codigo) DO UPDATE
       SET sync_status = 'error', error_message = $3, updated_at = NOW()
     `, [tienda.id, producto.codigo, message]);
 
@@ -193,7 +219,7 @@ async function syncProducto(tienda: Tienda, producto: ProductoRow): Promise<void
 }
 
 async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> {
-  console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] Datos cargados (Productos + Variante):`, {
+  console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] Datos cargados de Producto`, {
     nombre: producto.nombre,
     precio: producto.precio,
     stock: producto.stock,
@@ -205,7 +231,7 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
   console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] PASO 1: Consultando tabla woocommerce_products local...`);
   const { rows: existing } = await pool.query(`
     SELECT * FROM woocommerce_products
-    WHERE tienda_id = $1 AND producto_codigo = $2 AND variante_id IS NULL
+    WHERE tienda_id = $1 AND producto_codigo = $2 
   `, [tienda.id, producto.codigo]);
 
   let woocommerceId: number | null = existing[0]?.woocommerce_id || null;
@@ -272,9 +298,9 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
       console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] PASO 3: Guardando vinculación (local <-> WC ID ${woocommerceId}) en DB local...`);
       await pool.query(`
         INSERT INTO woocommerce_products
-          (tienda_id, producto_codigo, variante_id, woocommerce_id, sync_status, last_synced_at)
-        VALUES ($1, $2, NULL, $3, 'ok', NOW())
-        ON CONFLICT (tienda_id, producto_codigo, variante_id) DO UPDATE
+          (tienda_id, producto_codigo, woocommerce_id, sync_status, last_synced_at)
+        VALUES ($1, $2, $3, 'ok', NOW())
+        ON CONFLICT (tienda_id, producto_codigo) DO UPDATE
         SET woocommerce_id = $3, sync_status = 'ok', last_synced_at = NOW(), updated_at = NOW()
       `, [tienda.id, producto.codigo, woocommerceId]);
       console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] Mapeo local guardado/actualizado.`);
@@ -321,11 +347,17 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
       UPDATE woocommerce_products
       SET sync_status = 'ok', error_message = NULL,
           last_synced_at = NOW(), updated_at = NOW()
-      WHERE tienda_id = $1 AND producto_codigo = $2 AND variante_id IS NULL
+      WHERE tienda_id = $1 AND producto_codigo = $2
     `, [tienda.id, producto.codigo]);
 
     console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] ✨ Sincronización finalizada CON ÉXITO.`);
-
+    if (tienda.tiene_precio_mayorista && producto.precio_mayorista) {
+      await withRetry(
+        () => syncWholesalePrice(tienda, producto),
+        `syncWholesalePrice ${producto.codigo}`,
+        tienda
+      );
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Error desconocido';
 
