@@ -5,8 +5,31 @@ import { Tienda } from '../../types/tienda';
 import { uploadProductImage } from '../woocommerce/services/woocommerce.service';
 
 const SUPPORTED_FORMATS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
+const processingImages = new Set<string>();
 
-export async function processImage(filePath: string, tienda: Tienda): Promise<void> {
+function safeUnlink(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+}
+
+export async function processImage(filePath: string, tienda: Tienda): Promise<boolean> {
+  const lockKey = path.resolve(filePath);
+  if (processingImages.has(lockKey)) return false;
+
+  if (!fs.existsSync(filePath)) return false;
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+  } catch {
+    return false;
+  }
+
   const fileName = path.basename(filePath);
   const ext = path.extname(fileName).toLowerCase();
   const codigo = path.basename(fileName, ext);
@@ -14,8 +37,10 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<vo
   // Verificar formato soportado
   if (!SUPPORTED_FORMATS.includes(ext)) {
     console.warn(`[ImageWatcher][${tienda.nombre}] Formato no soportado: ${fileName}`);
-    return;
+    return false;
   }
+
+  processingImages.add(lockKey);
 
   try {
     // Verificar que el producto existe en la DB
@@ -26,8 +51,8 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<vo
 
     if (productos.length === 0) {
       console.warn(`[ImageWatcher][${tienda.nombre}] Producto ${codigo} no encontrado en DB.`);
-      fs.unlinkSync(filePath);
-      return;
+      safeUnlink(filePath);
+      return false;
     }
 
     // Verificar que el producto existe en WooCommerce
@@ -39,8 +64,11 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<vo
     if (wcProduct.length === 0 || wcProduct[0].woocommerce_id === 0) {
       console.warn(`[ImageWatcher][${tienda.nombre}] Producto ${codigo} no sincronizado en WC aún, reintentando luego.`);
       // No eliminamos el archivo — lo procesará en el próximo tick
-      return;
+      return false;
     }
+
+    // Reconfirmar existencia antes de leer (por si fue movido/eliminado)
+    if (!fs.existsSync(filePath)) return false;
 
     // Convertir imagen a base64
     const imageBuffer = fs.readFileSync(filePath);
@@ -50,20 +78,24 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<vo
     // Subir imagen a WooCommerce
     await uploadProductImage(tienda, wcProduct[0].woocommerce_id, base64, mimeType, fileName);
 
-    // Actualizar tiene_imagen en la DB
+    // Actualizar tiene_imagen en la DB sin tocar updated_at para no disparar re-sync innecesario en WC
     await pool.query(
-      `UPDATE productos SET tiene_imagen = TRUE, updated_at = NOW()
-       WHERE tienda_id = $1 AND codigo = $2`,
+      `UPDATE productos SET tiene_imagen = TRUE
+       WHERE tienda_id = $1 AND codigo = $2 AND tiene_imagen IS DISTINCT FROM TRUE`,
       [tienda.id, codigo]
     );
 
     // Eliminar archivo procesado
-    fs.unlinkSync(filePath);
+    safeUnlink(filePath);
 
     console.log(`[ImageWatcher][${tienda.nombre}] Imagen ${fileName} subida a WC y eliminada.`);
+    return true;
 
   } catch (err) {
     console.error(`[ImageWatcher][${tienda.nombre}] Error procesando imagen ${fileName}:`, err);
+    return false;
+  } finally {
+    processingImages.delete(lockKey);
   }
 }
 

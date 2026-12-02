@@ -313,6 +313,7 @@ export async function uploadProductImage(
       'Content-Type': mimeType,
     },
     body: Buffer.from(base64, 'base64'),
+    signal: AbortSignal.timeout(45_000),
   });
 
   if (!mediaRes.ok) {
@@ -329,6 +330,7 @@ export async function uploadProductImage(
     body: JSON.stringify({
       images: [{ id: media.id }],
     }),
+    signal: AbortSignal.timeout(45_000),
   });
 
   if (!productRes.ok) {

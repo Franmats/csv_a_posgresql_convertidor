@@ -164,7 +164,7 @@ export async function syncPendingProducts(tienda: Tienda): Promise<void> {
         OR wp.sync_status = 'error'
       )
     ORDER BY p.updated_at DESC
-    LIMIT 50
+    LIMIT 100
   `, [tienda.id]);
 
   console.log(`[WCSync][${tienda.nombre}] Productos simples pendientes encontrados: ${rows.length}`);

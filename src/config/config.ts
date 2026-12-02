@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import path from "path";
 
 const env = process.env.NODE_ENV || "development";
+//configuracion de variables de entorne
 
 if (env !== "production") {
   dotenv.config({

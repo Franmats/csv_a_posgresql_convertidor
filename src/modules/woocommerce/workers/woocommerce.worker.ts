@@ -14,7 +14,7 @@ async function tick(tienda: Tienda): Promise<void> {
 
   try {
     await syncPendingProducts(tienda);
-     console.log(`[WCWorker][${tienda.nombre}] Sync completado.`);
+    console.log(`[WCWorker][${tienda.nombre}] Sync completado.`);
   } catch (err) {
     console.error(`[WCWorker][${tienda.nombre}] Error inesperado:`, err);
   } finally {
@@ -31,6 +31,6 @@ export async function startWCWorkers(): Promise<void> {
 
   for (const tienda of tiendas) {
     tick(tienda);
-    setInterval(() => tick(tienda), 60_000);
+    setInterval(() => tick(tienda), 2 * 60_000);
   }
 }

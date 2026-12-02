@@ -2,7 +2,7 @@ import chokidar from 'chokidar';
 import { pool } from '../../config/db';
 import { Tienda } from '../../types/tienda';
 import { enqueueFile } from './fileQueue';
-import { processImage } from './imageProcessor';
+import { enqueueImage } from './imageQueue';
 import path from 'path';
 import fs from 'fs';
 
@@ -42,18 +42,26 @@ export async function startCsvWatchers(): Promise<void> {
       },
     });
 
-    imageWatcher.on('add', (filePath) => processImage(filePath, tienda));
+    const handleImage = (filePath: string) => enqueueImage(filePath, tienda);
+    imageWatcher.on('add', handleImage);
+    imageWatcher.on('change', handleImage);
 
-    // Barrido periódico de imágenes cada 60 segundos
-    setInterval(async () => {
+    // Barrido periódico de imágenes cada 60 segundos (encola sin duplicar)
+    let isSweepingImages = false;
+    setInterval(() => {
+      if (isSweepingImages) return;
+      isSweepingImages = true;
       try {
         if (!fs.existsSync(tienda.images_dir)) return;
         const files = fs.readdirSync(tienda.images_dir);
         for (const file of files) {
           const filePath = path.join(tienda.images_dir, file);
-          await processImage(filePath, tienda);
+          enqueueImage(filePath, tienda);
         }
-      } catch { }
+      } catch {
+      } finally {
+        isSweepingImages = false;
+      }
     }, 60_000);
 
     console.log(`[CsvWatcher][${tienda.nombre}] Vigilando CSV: ${tienda.csv_watch_dir}`);
