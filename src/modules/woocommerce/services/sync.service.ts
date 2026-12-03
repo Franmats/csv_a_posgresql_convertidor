@@ -34,8 +34,8 @@ export async function syncWholesalePrice(tienda: Tienda, producto: ProductoRow):
   const url = `${tienda.wc_url.replace(/\/$/, '')}/wp-json/catalogo-api/v1/producto`;
 
   const payload = {
-    sku: producto.codigo,
-    nombre: producto.nombre,
+    sku: producto.codigo.trim(),
+    nombre: producto.nombre.trim(),
     precio_minorista: producto.precio.toString(),
     precio_oferta: producto.precio_descuento ? producto.precio_descuento.toString() : '',
     precio_mayorista: (producto.precio_mayorista || 0).toString(),
@@ -67,8 +67,8 @@ async function withRetry<T>(fn: () => Promise<T>, context: string, tienda: Tiend
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
 
-      if (lastError.message.includes('404')) {
-        console.warn(`[WCSync][${tienda.nombre}] 404 Detectado en context "${context}". Omitiendo retries.`);
+      if (/error:\s*(400|404)\b/.test(lastError.message)) {
+        console.warn(`[WCSync][${tienda.nombre}] Error HTTP no reintentable en "${context}". Omitiendo retries.`);
         throw lastError;
       }
 
@@ -250,11 +250,12 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
   try {
     // 2. Si no hay mapeo local o el ID guardado es 0, consultar WooCommerce por SKU o Crear
     if (!woocommerceId || woocommerceId === 0) {
-      console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] PASO 2: Sin WC ID local. Buscando en WooCommerce API por SKU: "${producto.codigo}"...`);
+      const cleanSku = producto.codigo.trim();
+      console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] PASO 2: Sin WC ID local. Buscando en WooCommerce API por SKU: "${cleanSku}"...`);
 
       const wcProduct = await withRetry(
-        () => getProductBySku(tienda, producto.codigo),
-        `getProductBySku ${producto.codigo}`,
+        () => getProductBySku(tienda, cleanSku),
+        `getProductBySku ${cleanSku}`,
         tienda
       );
 
@@ -282,11 +283,11 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
             precio: producto.precio,
             precio_descuento: producto.precio_descuento,
             stock: producto.stock,
-            sku: producto.codigo,
+            sku: cleanSku,
             codigo_barras: producto.codigo_barras,
             category_id: categoryId,
           }),
-          `createSimpleProduct ${producto.codigo}`,
+          `createSimpleProduct ${cleanSku}`,
           tienda
         );
 
@@ -361,7 +362,7 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Error desconocido';
 
-    if (message.includes('404')) {
+    if (/error:\s*404\b/.test(message)) {
       console.warn(`[WCSync][${tienda.nombre}][${producto.codigo}] ⚠️ El producto devolvió 404 Not Found en WC. Eliminando mapeo obsoleto de BD local...`);
 
       await pool.query(`

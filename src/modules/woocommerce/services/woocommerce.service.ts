@@ -24,15 +24,16 @@ export async function createSimpleProduct(tienda: Tienda, data: {
   codigo_barras: string | null;
   category_id: number | null;
 }): Promise<{ woocommerce_id: number }> {
+  const cleanSku = (data.sku ?? data.codigo).trim();
   const res = await fetch(`${getBaseUrl(tienda)}/products`, {
     method: 'POST',
     headers: getHeaders(tienda),
     body: JSON.stringify({
-      name: data.nombre,
+      name: data.nombre.trim(),
       type: 'simple',
       status: 'publish',
       description: data.descripcion ?? '',
-      sku: data.sku ?? data.codigo,
+      sku: cleanSku,
       regular_price: data.precio.toString(),
       sale_price: data.precio_descuento?.toString() ?? '',
       manage_stock: true,
@@ -50,8 +51,15 @@ export async function createSimpleProduct(tienda: Tienda, data: {
       try {
         const errJson = JSON.parse(errText);
         if (errJson.code === 'product_invalid_sku' && errJson.data?.resource_id) {
-          console.log(`[WC] Producto ${data.codigo} ya existe en WC con ID ${errJson.data.resource_id}, recuperando mapeo...`);
+          console.log(`[WC] Producto ${cleanSku} ya existe en WC con ID ${errJson.data.resource_id}, recuperando mapeo...`);
           return { woocommerce_id: errJson.data.resource_id };
+        }
+        if (errJson.code === 'woocommerce_rest_product_not_created') {
+          const existing = await getProductBySku(tienda, cleanSku);
+          if (existing?.id) {
+            console.log(`[WC] Producto ${cleanSku} recuperado de WC (ID ${existing.id}) tras error de tabla de búsqueda.`);
+            return { woocommerce_id: existing.id };
+          }
         }
       } catch {}
     }
@@ -339,8 +347,9 @@ export async function uploadProductImage(
   }
 }
 export async function getProductBySku(tienda: Tienda, sku: string): Promise<WCProduct | null> {
+  const cleanSku = sku.trim();
   const res = await fetch(
-    `${getBaseUrl(tienda)}/products?sku=${encodeURIComponent(sku)}`,
+    `${getBaseUrl(tienda)}/products?sku=${encodeURIComponent(cleanSku)}`,
     { headers: getHeaders(tienda) }
   );
 
@@ -350,7 +359,18 @@ export async function getProductBySku(tienda: Tienda, sku: string): Promise<WCPr
   }
 
   const products: WCProduct[] = await res.json();
+  if (products.length > 0) return products[0];
 
-  // WooCommerce retorna un arreglo con los productos que coinciden con el SKU
-  return products.length > 0 ? products[0] : null;
+  // Si no está en publicados/borradores, buscar también en la papelera (trash)
+  const trashRes = await fetch(
+    `${getBaseUrl(tienda)}/products?sku=${encodeURIComponent(cleanSku)}&status=trash`,
+    { headers: getHeaders(tienda) }
+  );
+
+  if (trashRes.ok) {
+    const trashed: WCProduct[] = await trashRes.json();
+    if (trashed.length > 0) return trashed[0];
+  }
+
+  return null;
 }

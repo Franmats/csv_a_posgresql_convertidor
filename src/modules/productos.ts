@@ -63,25 +63,25 @@ export async function bulkArticulos(filePath: string, tienda: Tienda): Promise<v
         tienda_id, codigo, sku, nombre, descripcion, codigo_barras,
         precio, precio_descuento, precio_mayorista, stock, rubro, tipo, activo
       )
-      SELECT DISTINCT ON (codigo)
+      SELECT DISTINCT ON (TRIM(codigo))
         $1,
-        codigo,
-        codigo,
-        nombre,
-        NULLIF(descripcion, ''),
-        NULLIF(codigo_barras, ''),
-        COALESCE(NULLIF(precio, '')::numeric, 0),
-        CASE WHEN precio_descuento = precio THEN NULL
-             ELSE NULLIF(precio_descuento, '')::numeric
+        TRIM(codigo),
+        TRIM(codigo),
+        TRIM(nombre),
+        NULLIF(TRIM(descripcion), ''),
+        NULLIF(TRIM(codigo_barras), ''),
+        COALESCE(NULLIF(TRIM(precio), '')::numeric, 0),
+        CASE WHEN TRIM(precio_descuento) = TRIM(precio) THEN NULL
+             ELSE NULLIF(TRIM(precio_descuento), '')::numeric
         END,
-        COALESCE(NULLIF(precio_mayorista, '')::numeric, 0),
-        COALESCE(NULLIF(stock, '')::integer, 0),
-        NULLIF(rubro, ''),
+        COALESCE(NULLIF(TRIM(precio_mayorista), '')::numeric, 0),
+        COALESCE(NULLIF(TRIM(stock), '')::integer, 0),
+        NULLIF(TRIM(rubro), ''),
         'simple',
         TRUE
       FROM tmp_articulos
-      WHERE codigo != ''
-      ORDER BY codigo
+      WHERE TRIM(codigo) != ''
+      ORDER BY TRIM(codigo)
       ON CONFLICT (tienda_id, codigo) DO UPDATE SET
         nombre           = EXCLUDED.nombre,
         descripcion      = EXCLUDED.descripcion,
