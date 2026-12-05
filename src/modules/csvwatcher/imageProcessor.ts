@@ -43,14 +43,16 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
   processingImages.add(lockKey);
 
   try {
+
+    const codigoUpper = codigo.trim().toUpperCase();
     // Verificar que el producto existe en la DB
     const { rows: productos } = await pool.query(
       'SELECT id FROM productos WHERE tienda_id = $1 AND codigo = $2',
-      [tienda.id, codigo]
+      [tienda.id, codigoUpper]
     );
 
     if (productos.length === 0) {
-      console.warn(`[ImageWatcher][${tienda.nombre}] Producto ${codigo} no encontrado en DB.`);
+      console.warn(`[ImageWatcher][${tienda.nombre}] Producto ${codigoUpper} no encontrado en DB.`);
       safeUnlink(filePath);
       return false;
     }
@@ -58,11 +60,11 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
     // Verificar que el producto existe en WooCommerce
     const { rows: wcProduct } = await pool.query(
       'SELECT woocommerce_id FROM woocommerce_products WHERE tienda_id = $1 AND producto_codigo = $2',
-      [tienda.id, codigo]
+      [tienda.id, codigoUpper]
     );
 
     if (wcProduct.length === 0 || wcProduct[0].woocommerce_id === 0) {
-      console.warn(`[ImageWatcher][${tienda.nombre}] Producto ${codigo} no sincronizado en WC aún, reintentando luego.`);
+      console.warn(`[ImageWatcher][${tienda.nombre}] Producto ${codigoUpper} no sincronizado en WC aún, reintentando luego.`);
       // No eliminamos el archivo — lo procesará en el próximo tick
       return false;
     }
@@ -82,7 +84,7 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
     await pool.query(
       `UPDATE productos SET tiene_imagen = TRUE
        WHERE tienda_id = $1 AND codigo = $2 AND tiene_imagen IS DISTINCT FROM TRUE`,
-      [tienda.id, codigo]
+      [tienda.id, codigoUpper]
     );
 
     // Eliminar archivo procesado
