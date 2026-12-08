@@ -316,29 +316,57 @@ export async function uploadProductImage(
     'User-Agent': 'SyncTiendaVirtual/1.0',
   };
 
-  // 1. Consultar imágenes actuales del producto en WooCommerce (sin caché)
-  let previousImageIds: number[] = [];
-  const currentProductRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}?_=${Date.now()}`, {
-    method: 'GET',
-    headers: {
-      ...getHeaders(tienda),
-      'User-Agent': 'SyncTiendaVirtual/1.0',
-      'Cache-Control': 'no-cache',
-    },
-    signal: AbortSignal.timeout(45_000),
-  });
+  const idsToDelete = new Set<number>();
+
+  // 1A. Buscar en WordPress Media Library todos los archivos con "Subido a" = este producto
+  const mediaListRes = await fetch(
+    `${tienda.wc_url}/wp-json/wp/v2/media?parent=${woocommerce_id}&per_page=100&_=${Date.now()}`,
+    {
+      method: 'GET',
+      headers: {
+        ...wpHeaders,
+        'Cache-Control': 'no-cache',
+      },
+      signal: AbortSignal.timeout(45_000),
+    }
+  );
+
+  if (mediaListRes.ok) {
+    const mediaList = await mediaListRes.json();
+    if (Array.isArray(mediaList)) {
+      for (const item of mediaList) {
+        const id = Number(item?.id);
+        if (Number.isInteger(id) && id > 0) idsToDelete.add(id);
+      }
+    }
+  }
+
+  // 1B. También leer las imágenes asignadas en WooCommerce por si alguna no tiene post_parent
+  const currentProductRes = await fetch(
+    `${getBaseUrl(tienda)}/products/${woocommerce_id}?_=${Date.now()}`,
+    {
+      method: 'GET',
+      headers: {
+        ...getHeaders(tienda),
+        'User-Agent': 'SyncTiendaVirtual/1.0',
+        'Cache-Control': 'no-cache',
+      },
+      signal: AbortSignal.timeout(45_000),
+    }
+  );
 
   if (currentProductRes.ok) {
     const currentProduct = await currentProductRes.json();
     if (Array.isArray(currentProduct.images)) {
-      previousImageIds = currentProduct.images
-        .map((img: any) => Number(img.id))
-        .filter((id: number) => Number.isInteger(id) && id > 0);
+      for (const img of currentProduct.images) {
+        const id = Number(img?.id);
+        if (Number.isInteger(id) && id > 0) idsToDelete.add(id);
+      }
     }
   }
 
-  // 2. Si el producto ya tenía imágenes, desvincularlas y borrarlas ANTES de subir la nueva
-  if (previousImageIds.length > 0) {
+  // 2. Desvincular y eliminar permanentemente las imágenes anteriores ANTES de subir la nueva
+  if (idsToDelete.size > 0) {
     await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
       method: 'PUT',
       headers: {
@@ -349,7 +377,7 @@ export async function uploadProductImage(
       signal: AbortSignal.timeout(45_000),
     });
 
-    for (const oldId of previousImageIds) {
+    for (const oldId of idsToDelete) {
       try {
         let delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
           method: 'DELETE',
@@ -357,29 +385,33 @@ export async function uploadProductImage(
           signal: AbortSignal.timeout(30_000),
         });
 
-        // Fallback si Hostinger/ModSecurity bloquea el método DELETE
+        // Fallback compatible con LiteSpeed/ModSecurity en Hostinger
         if (delRes.status === 403 || delRes.status === 405) {
-          delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
+          delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}`, {
             method: 'POST',
             headers: {
               ...wpHeaders,
+              'Content-Type': 'application/json',
               'X-HTTP-Method-Override': 'DELETE',
             },
+            body: JSON.stringify({ force: true }),
             signal: AbortSignal.timeout(30_000),
           });
         }
 
-        if (!delRes.ok) {
+        if (delRes.ok) {
+          console.log(`[ImageWatcher][${tienda.nombre}] Media anterior ${oldId} eliminada de WP.`);
+        } else {
           const errBody = await delRes.text();
-          console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo borrar media anterior ${oldId} (${delRes.status}): ${errBody}`);
+          console.warn(`[ImageWatcher][${tienda.nombre}] Falló borrado de media ${oldId} (${delRes.status}): ${errBody}`);
         }
       } catch (err) {
-        console.warn(`[ImageWatcher][${tienda.nombre}] Error borrando media anterior ${oldId}:`, err);
+        console.warn(`[ImageWatcher][${tienda.nombre}] Error de red borrando media ${oldId}:`, err);
       }
     }
   }
 
-  // 3. Ahora sí, subir la nueva imagen a WordPress Media Library
+  // 3. Subir la nueva imagen (ya con el nombre de archivo libre, sin "-1")
   const mediaRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media`, {
     method: 'POST',
     headers: {
@@ -398,7 +430,7 @@ export async function uploadProductImage(
 
   const media = await mediaRes.json();
 
-  // 4. Asignar la nueva imagen al producto en WooCommerce
+  // 4. Asignar la imagen nueva al producto en WooCommerce
   const productRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
     method: 'PUT',
     headers: {
