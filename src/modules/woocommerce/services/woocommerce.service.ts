@@ -307,7 +307,6 @@ export async function uploadProductImage(
   mimeType: string,
   fileName: string
 ): Promise<void> {
-  // Autenticación: si tiene contraseña de aplicación de WP usa wp_user:wp_app_password, sino usa las claves de WC
   const mediaAuth = (tienda.wp_user && tienda.wp_app_password)
     ? Buffer.from(`${tienda.wp_user}:${tienda.wp_app_password.replace(/\s+/g, '')}`).toString('base64')
     : Buffer.from(`${tienda.wc_consumer_key}:${tienda.wc_consumer_secret}`).toString('base64');
@@ -317,7 +316,7 @@ export async function uploadProductImage(
     'User-Agent': 'SyncTiendaVirtual/1.0',
   };
 
-  // 1. Obtener los IDs de imágenes actuales en WooCommerce evitando caché de LiteSpeed
+  // 1. Consultar imágenes actuales del producto en WooCommerce (sin caché)
   let previousImageIds: number[] = [];
   const currentProductRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}?_=${Date.now()}`, {
     method: 'GET',
@@ -336,11 +335,51 @@ export async function uploadProductImage(
         .map((img: any) => Number(img.id))
         .filter((id: number) => Number.isInteger(id) && id > 0);
     }
-  } else {
-    console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo leer producto ${woocommerce_id} antes de subir (${currentProductRes.status})`);
   }
 
-  // 2. Subir la nueva imagen a la Media Library de WordPress
+  // 2. Si el producto ya tenía imágenes, desvincularlas y borrarlas ANTES de subir la nueva
+  if (previousImageIds.length > 0) {
+    await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
+      method: 'PUT',
+      headers: {
+        ...getHeaders(tienda),
+        'User-Agent': 'SyncTiendaVirtual/1.0',
+      },
+      body: JSON.stringify({ images: [] }),
+      signal: AbortSignal.timeout(45_000),
+    });
+
+    for (const oldId of previousImageIds) {
+      try {
+        let delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
+          method: 'DELETE',
+          headers: wpHeaders,
+          signal: AbortSignal.timeout(30_000),
+        });
+
+        // Fallback si Hostinger/ModSecurity bloquea el método DELETE
+        if (delRes.status === 403 || delRes.status === 405) {
+          delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
+            method: 'POST',
+            headers: {
+              ...wpHeaders,
+              'X-HTTP-Method-Override': 'DELETE',
+            },
+            signal: AbortSignal.timeout(30_000),
+          });
+        }
+
+        if (!delRes.ok) {
+          const errBody = await delRes.text();
+          console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo borrar media anterior ${oldId} (${delRes.status}): ${errBody}`);
+        }
+      } catch (err) {
+        console.warn(`[ImageWatcher][${tienda.nombre}] Error borrando media anterior ${oldId}:`, err);
+      }
+    }
+  }
+
+  // 3. Ahora sí, subir la nueva imagen a WordPress Media Library
   const mediaRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media`, {
     method: 'POST',
     headers: {
@@ -359,7 +398,7 @@ export async function uploadProductImage(
 
   const media = await mediaRes.json();
 
-  // 3. Reemplazar el array de imágenes del producto en WooCommerce (deja solo la nueva)
+  // 4. Asignar la nueva imagen al producto en WooCommerce
   const productRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
     method: 'PUT',
     headers: {
@@ -375,39 +414,6 @@ export async function uploadProductImage(
   if (!productRes.ok) {
     const err = await productRes.text();
     throw new Error(`WC updateProductImage error: ${productRes.status} - ${err}`);
-  }
-
-  // 4. Eliminar permanentemente las imágenes anteriores de WordPress Media Library
-  for (const oldId of previousImageIds) {
-    if (oldId === media.id) continue;
-    try {
-      let delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
-        method: 'DELETE',
-        headers: wpHeaders,
-        signal: AbortSignal.timeout(30_000),
-      });
-
-      // Fallback si ModSecurity/Hostinger bloquea el verbo HTTP DELETE
-      if (delRes.status === 403 || delRes.status === 405) {
-        delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
-          method: 'POST',
-          headers: {
-            ...wpHeaders,
-            'X-HTTP-Method-Override': 'DELETE',
-          },
-          signal: AbortSignal.timeout(30_000),
-        });
-      }
-
-      if (delRes.ok) {
-        console.log(`[ImageWatcher][${tienda.nombre}] Media anterior ${oldId} eliminada de WP.`);
-      } else {
-        const errBody = await delRes.text();
-        console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo eliminar media anterior ${oldId} (${delRes.status}): ${errBody}`);
-      }
-    } catch (err) {
-      console.warn(`[ImageWatcher][${tienda.nombre}] Error eliminando media anterior ${oldId}:`, err);
-    }
   }
 }
 export async function getProductBySku(tienda: Tienda, sku: string): Promise<WCProduct | null> {
