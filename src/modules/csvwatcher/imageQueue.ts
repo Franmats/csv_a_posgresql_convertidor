@@ -11,6 +11,7 @@ interface ImageJob {
 
 const MAX_GLOBAL_CONCURRENT = 2; // Máximo 2 subidas simultáneas en total (ideal para 2 núcleos)
 const UPLOAD_COOLDOWN_MS = 150;  // Pausa breve tras cada subida HTTP para no saturar PHP/WordPress
+const SUPPORTED_FORMATS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 
 const queuedOrProcessing = new Set<string>();
 const storeQueues = new Map<number, ImageJob[]>();
@@ -20,14 +21,24 @@ const storeOrder: number[] = [];
 let runningGlobal = 0;
 
 export function enqueueImage(filePath: string, tienda: Tienda): void {
-  const lockKey = path.resolve(filePath);
+  const parsed = path.parse(filePath);
+  const ext = parsed.ext.toLowerCase();
 
-  // Evita duplicar la misma imagen si ya está en cola o subiéndose
+  // Ignora archivos temporales o formatos no soportados antes de tocar la cola
+  if (!SUPPORTED_FORMATS.has(ext)) return;
+
+  const codigoUpper = parsed.name.trim().toUpperCase();
+  if (!codigoUpper) return;
+
+  // Bloquea por tienda + código de producto para evitar subidas duplicadas por distinta extensión
+  const lockKey = `${tienda.id}:${codigoUpper}`;
+
   if (queuedOrProcessing.has(lockKey)) return;
   if (!fs.existsSync(filePath)) return;
 
   try {
-    if (!fs.statSync(filePath).isFile()) return;
+    const stats = fs.statSync(filePath);
+    if (!stats.isFile() || stats.size === 0) return;
   } catch {
     return;
   }

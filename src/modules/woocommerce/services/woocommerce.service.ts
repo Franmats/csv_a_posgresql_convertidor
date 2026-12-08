@@ -61,7 +61,7 @@ export async function createSimpleProduct(tienda: Tienda, data: {
             return { woocommerce_id: existing.id };
           }
         }
-      } catch {}
+      } catch { }
     }
 
     throw new Error(`WC createSimpleProduct error: ${res.status} - ${errText}`);
@@ -152,7 +152,7 @@ export async function createVariableProduct(tienda: Tienda, data: {
           console.log(`[WC] Producto variable ${data.codigo} ya existe en WC con ID ${errJson.data.resource_id}, recuperando mapeo...`);
           return { woocommerce_id: errJson.data.resource_id };
         }
-      } catch {}
+      } catch { }
     }
 
     throw new Error(`WC createVariableProduct error: ${res.status} - ${errText}`);
@@ -312,11 +312,32 @@ export async function uploadProductImage(
     ? Buffer.from(`${tienda.wp_user}:${tienda.wp_app_password.replace(/\s+/g, '')}`).toString('base64')
     : Buffer.from(`${tienda.wc_consumer_key}:${tienda.wc_consumer_secret}`).toString('base64');
 
-  // Primero subimos la imagen a la Media Library de WordPress
+  const wpHeaders = {
+    'Authorization': `Basic ${mediaAuth}`,
+  };
+
+  // 1. Obtener los IDs de imágenes actuales en WooCommerce para eliminarlas después del reemplazo
+  let previousImageIds: number[] = [];
+  const currentProductRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
+    method: 'GET',
+    headers: getHeaders(tienda),
+    signal: AbortSignal.timeout(45_000),
+  });
+
+  if (currentProductRes.ok) {
+    const currentProduct = await currentProductRes.json();
+    if (Array.isArray(currentProduct.images)) {
+      previousImageIds = currentProduct.images
+        .map((img: any) => Number(img.id))
+        .filter((id: number) => Number.isInteger(id) && id > 0);
+    }
+  }
+
+  // 2. Subir la nueva imagen a la Media Library de WordPress
   const mediaRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media`, {
     method: 'POST',
     headers: {
-      'Authorization': `Basic ${mediaAuth}`,
+      ...wpHeaders,
       'Content-Disposition': `attachment; filename="${fileName}"`,
       'Content-Type': mimeType,
     },
@@ -331,7 +352,7 @@ export async function uploadProductImage(
 
   const media = await mediaRes.json();
 
-  // Luego asignamos la imagen al producto
+  // 3. Asignar únicamente la imagen nueva al producto en WooCommerce
   const productRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
     method: 'PUT',
     headers: getHeaders(tienda),
@@ -344,6 +365,20 @@ export async function uploadProductImage(
   if (!productRes.ok) {
     const err = await productRes.text();
     throw new Error(`WC updateProductImage error: ${productRes.status} - ${err}`);
+  }
+
+  // 4. Eliminar permanentemente las imágenes anteriores de WordPress Media Library
+  for (const oldId of previousImageIds) {
+    if (oldId === media.id) continue;
+    try {
+      await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
+        method: 'DELETE',
+        headers: wpHeaders,
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (err) {
+      console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo eliminar media anterior ${oldId}:`, err);
+    }
   }
 }
 export async function getProductBySku(tienda: Tienda, sku: string): Promise<WCProduct | null> {
