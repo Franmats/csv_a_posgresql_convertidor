@@ -314,13 +314,18 @@ export async function uploadProductImage(
 
   const wpHeaders = {
     'Authorization': `Basic ${mediaAuth}`,
+    'User-Agent': 'SyncTiendaVirtual/1.0',
   };
 
-  // 1. Obtener los IDs de imágenes actuales en WooCommerce para eliminarlas después del reemplazo
+  // 1. Obtener los IDs de imágenes actuales en WooCommerce evitando caché de LiteSpeed
   let previousImageIds: number[] = [];
-  const currentProductRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
+  const currentProductRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}?_=${Date.now()}`, {
     method: 'GET',
-    headers: getHeaders(tienda),
+    headers: {
+      ...getHeaders(tienda),
+      'User-Agent': 'SyncTiendaVirtual/1.0',
+      'Cache-Control': 'no-cache',
+    },
     signal: AbortSignal.timeout(45_000),
   });
 
@@ -355,7 +360,10 @@ export async function uploadProductImage(
   // 3. Asignar únicamente la imagen nueva al producto en WooCommerce
   const productRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
     method: 'PUT',
-    headers: getHeaders(tienda),
+    headers: {
+      ...getHeaders(tienda),
+      'User-Agent': 'SyncTiendaVirtual/1.0',
+    },
     body: JSON.stringify({
       images: [{ id: media.id }],
     }),
@@ -371,11 +379,28 @@ export async function uploadProductImage(
   for (const oldId of previousImageIds) {
     if (oldId === media.id) continue;
     try {
-      await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
+      let delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
         method: 'DELETE',
         headers: wpHeaders,
         signal: AbortSignal.timeout(30_000),
       });
+
+      // Fallback si ModSecurity/Hostinger bloquea el verbo HTTP DELETE
+      if (delRes.status === 403 || delRes.status === 405) {
+        delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
+          method: 'POST',
+          headers: {
+            ...wpHeaders,
+            'X-HTTP-Method-Override': 'DELETE',
+          },
+          signal: AbortSignal.timeout(30_000),
+        });
+      }
+
+      if (!delRes.ok) {
+        const errBody = await delRes.text();
+        console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo eliminar media anterior ${oldId} (${delRes.status}): ${errBody}`);
+      }
     } catch (err) {
       console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo eliminar media anterior ${oldId}:`, err);
     }
