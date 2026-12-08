@@ -50,7 +50,7 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
   processingImages.add(lockKey);
 
   try {
-    // Verificar que el producto existe en la DB (aprovechando el índice directo sobre codigo)
+    // Verificar que el producto existe en la DB
     const { rows: productos } = await pool.query(
       'SELECT id FROM productos WHERE tienda_id = $1 AND codigo = $2',
       [tienda.id, codigoUpper]
@@ -76,32 +76,30 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
 
     if (wcProduct.length === 0 || !wcProduct[0]?.woocommerce_id) {
       console.warn(`[ImageWatcher][${tienda.nombre}] Producto ${codigoUpper} no sincronizado en WC aún, reintentando luego.`);
-      // No eliminamos el archivo — lo procesará en el próximo tick
       return false;
     }
 
-    // Reconfirmar existencia antes de leer (por si fue movido/eliminado)
+    // Reconfirmar existencia antes de leer
     if (!fs.existsSync(filePath)) return false;
 
-    // Convertir imagen a base64
     const imageBuffer = fs.readFileSync(filePath);
     const base64 = imageBuffer.toString('base64');
     const mimeType = getMimeType(ext);
 
-    // Subir imagen a WooCommerce reemplazando la anterior
+    // Sube la nueva imagen, la asigna como única imagen en WC y borra las anteriores en WP
     await uploadProductImage(tienda, wcProduct[0].woocommerce_id, base64, mimeType, fileName);
 
-    // Actualizar tiene_imagen en la DB sin tocar updated_at para no disparar re-sync innecesario en WC
+    // Actualizar tiene_imagen en la DB sin tocar updated_at
     await pool.query(
       `UPDATE productos SET tiene_imagen = TRUE
        WHERE tienda_id = $1 AND codigo = $2 AND tiene_imagen IS DISTINCT FROM TRUE`,
       [tienda.id, codigoUpper]
     );
 
-    // Eliminar archivo procesado
+    // Eliminar archivo local procesado
     safeUnlink(filePath);
 
-    console.log(`[ImageWatcher][${tienda.nombre}] Imagen ${fileName} subida a WC y eliminada.`);
+    console.log(`[ImageWatcher][${tienda.nombre}] Imagen ${fileName} reemplazada en WC y eliminada localmente.`);
     return true;
 
   } catch (err) {

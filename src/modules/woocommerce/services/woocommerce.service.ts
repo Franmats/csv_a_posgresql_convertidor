@@ -336,6 +336,8 @@ export async function uploadProductImage(
         .map((img: any) => Number(img.id))
         .filter((id: number) => Number.isInteger(id) && id > 0);
     }
+  } else {
+    console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo leer producto ${woocommerce_id} antes de subir (${currentProductRes.status})`);
   }
 
   // 2. Subir la nueva imagen a la Media Library de WordPress
@@ -357,7 +359,7 @@ export async function uploadProductImage(
 
   const media = await mediaRes.json();
 
-  // 3. Asignar únicamente la imagen nueva al producto en WooCommerce
+  // 3. Reemplazar el array de imágenes del producto en WooCommerce (deja solo la nueva)
   const productRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
     method: 'PUT',
     headers: {
@@ -397,12 +399,14 @@ export async function uploadProductImage(
         });
       }
 
-      if (!delRes.ok) {
+      if (delRes.ok) {
+        console.log(`[ImageWatcher][${tienda.nombre}] Media anterior ${oldId} eliminada de WP.`);
+      } else {
         const errBody = await delRes.text();
         console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo eliminar media anterior ${oldId} (${delRes.status}): ${errBody}`);
       }
     } catch (err) {
-      console.warn(`[ImageWatcher][${tienda.nombre}] No se pudo eliminar media anterior ${oldId}:`, err);
+      console.warn(`[ImageWatcher][${tienda.nombre}] Error eliminando media anterior ${oldId}:`, err);
     }
   }
 }
