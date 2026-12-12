@@ -50,9 +50,9 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
   processingImages.add(lockKey);
 
   try {
-    // Verificar que el producto existe en la DB
+    // 1. Verificar que el producto existe en la DB y si ya tiene imagen
     const { rows: productos } = await pool.query(
-      'SELECT id FROM productos WHERE tienda_id = $1 AND codigo = $2',
+      'SELECT id, tiene_imagen FROM productos WHERE tienda_id = $1 AND codigo = $2',
       [tienda.id, codigoUpper]
     );
 
@@ -68,7 +68,14 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
       return false;
     }
 
-    // Verificar que el producto existe en WooCommerce
+    // 2. Si ya tiene foto en la DB, avisar y eliminar el archivo local
+    if (productos[0].tiene_imagen === true) {
+      console.log(`[ImageWatcher][${tienda.nombre}] El producto ${codigoUpper} ya tiene foto. Eliminando ${fileName}.`);
+      safeUnlink(filePath);
+      return false;
+    }
+
+    // 3. Verificar que el producto existe en WooCommerce
     const { rows: wcProduct } = await pool.query(
       'SELECT woocommerce_id FROM woocommerce_products WHERE tienda_id = $1 AND producto_codigo = $2',
       [tienda.id, codigoUpper]
@@ -99,7 +106,7 @@ export async function processImage(filePath: string, tienda: Tienda): Promise<bo
     // Eliminar archivo local procesado
     safeUnlink(filePath);
 
-    console.log(`[ImageWatcher][${tienda.nombre}] Imagen ${fileName} reemplazada en WC y eliminada localmente.`);
+    console.log(`[ImageWatcher][${tienda.nombre}] Imagen ${fileName} subida a WC y eliminada localmente.`);
     return true;
 
   } catch (err) {
