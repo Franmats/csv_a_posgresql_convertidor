@@ -292,6 +292,12 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
         );
 
         woocommerceId = created.woocommerce_id;
+        await pool.query(
+          `UPDATE productos SET tiene_imagen = FALSE, imagen_hash = NULL
+   WHERE tienda_id = $1 AND codigo = $2
+     AND (imagen_hash IS NOT NULL OR tiene_imagen IS TRUE)`,
+          [tienda.id, producto.codigo]
+        );
         console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] ✅ Producto CREADO exitosamente en WC -> ID asignado: ${woocommerceId}`);
       }
 
@@ -369,6 +375,11 @@ async function syncSimple(tienda: Tienda, producto: ProductoRow): Promise<void> 
         DELETE FROM woocommerce_products
         WHERE tienda_id = $1 AND producto_codigo = $2
       `, [tienda.id, producto.codigo]);
+      await pool.query(
+        `UPDATE productos SET tiene_imagen = FALSE, imagen_hash = NULL
+   WHERE tienda_id = $1 AND codigo = $2`,
+        [tienda.id, producto.codigo]
+      );
 
       console.log(`[WCSync][${tienda.nombre}][${producto.codigo}] Mapeo eliminado.`);
       return;

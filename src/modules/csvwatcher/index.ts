@@ -34,11 +34,18 @@ export async function startCsvWatchers(): Promise<void> {
     watcher.on('change', handleFile);
 
     // ── Watcher de Imágenes ───────────────────────────────────
+    // depth: 0 -> solo el nivel superior; nunca mira _procesadas/_duplicadas/_rechazadas
     const imageWatcher = chokidar.watch(tienda.images_dir, {
       ignoreInitial: true,
+      depth: 0,
+      ignored: (p: string) =>
+        path
+          .relative(tienda.images_dir, p)
+          .split(path.sep)
+          .some((segment) => segment.startsWith('_')),
       awaitWriteFinish: {
         stabilityThreshold: 2000,
-        pollInterval: 100
+        pollInterval: 100,
       },
     });
 
@@ -46,23 +53,26 @@ export async function startCsvWatchers(): Promise<void> {
     imageWatcher.on('add', handleImage);
     imageWatcher.on('change', handleImage);
 
-    // Barrido periódico de imágenes cada 60 segundos (encola sin duplicar)
+    // Barrido de imágenes: al arrancar y luego cada 60 s (encola sin duplicar)
     let isSweepingImages = false;
-    setInterval(() => {
+    const sweepImages = () => {
       if (isSweepingImages) return;
       isSweepingImages = true;
       try {
         if (!fs.existsSync(tienda.images_dir)) return;
-        const files = fs.readdirSync(tienda.images_dir);
-        for (const file of files) {
-          const filePath = path.join(tienda.images_dir, file);
-          enqueueImage(filePath, tienda);
+        for (const file of fs.readdirSync(tienda.images_dir)) {
+          if (file.startsWith('_')) continue;
+          enqueueImage(path.join(tienda.images_dir, file), tienda);
         }
-      } catch {
+      } catch (err) {
+        console.error(`[ImageSweep][${tienda.nombre}] Error en barrido:`, err);
       } finally {
         isSweepingImages = false;
       }
-    }, 60_000);
+    };
+
+    sweepImages(); // barrido inicial
+    setInterval(sweepImages, 60_000);
 
     console.log(`[CsvWatcher][${tienda.nombre}] Vigilando CSV: ${tienda.csv_watch_dir}`);
   }

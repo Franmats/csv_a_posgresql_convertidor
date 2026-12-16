@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+import path from 'path';
 import { Tienda } from '../../../types/tienda';
 import { WCProduct, WCVariation, WCOrder } from '../types/woocommerce';
 
@@ -70,6 +72,7 @@ export async function createSimpleProduct(tienda: Tienda, data: {
   const product: WCProduct = await res.json();
   return { woocommerce_id: product.id };
 }
+
 export async function updateSimpleProduct(
   tienda: Tienda,
   woocommerce_id: number,
@@ -100,6 +103,7 @@ export async function updateSimpleProduct(
     throw new Error(`WC updateSimpleProduct error: ${res.status} - ${err}`);
   }
 }
+
 export async function updateOrderStatus(tienda: Tienda, order_id: number, status: string): Promise<void> {
   const res = await fetch(`${getBaseUrl(tienda)}/orders/${order_id}`, {
     method: 'PUT',
@@ -112,6 +116,7 @@ export async function updateOrderStatus(tienda: Tienda, order_id: number, status
     throw new Error(`WC updateOrderStatus error: ${res.status} - ${err}`);
   }
 }
+
 // ─── Productos variables ──────────────────────────────────────
 
 export async function createVariableProduct(tienda: Tienda, data: {
@@ -300,154 +305,136 @@ export async function createCategory(tienda: Tienda, nombre: string): Promise<nu
   return category.id;
 }
 
+// ─── Imágenes ─────────────────────────────────────────────────
+
+const slugify = (s: string) =>
+  s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+async function wpDeleteMedia(tienda: Tienda, id: number, headers: Record<string, string>): Promise<void> {
+  let res = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${id}?force=true`, {
+    method: 'DELETE',
+    headers,
+    signal: AbortSignal.timeout(30_000),
+  });
+
+  // Fallback compatible con LiteSpeed/ModSecurity en Hostinger
+  if (res.status === 403 || res.status === 405) {
+    res = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${id}`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json', 'X-HTTP-Method-Override': 'DELETE' },
+      body: JSON.stringify({ force: true }),
+      signal: AbortSignal.timeout(30_000),
+    });
+  }
+
+  if (res.ok) {
+    console.log(`[WC][${tienda.nombre}] Media anterior ${id} eliminada de WP.`);
+  } else {
+    console.warn(`[WC][${tienda.nombre}] No se pudo borrar media ${id}: ${res.status} ${await res.text()}`);
+  }
+}
+
 export async function uploadProductImage(
   tienda: Tienda,
   woocommerce_id: number,
-  base64: string,
+  image: Buffer,
   mimeType: string,
   fileName: string
 ): Promise<void> {
-  const mediaAuth = (tienda.wp_user && tienda.wp_app_password)
-    ? Buffer.from(`${tienda.wp_user}:${tienda.wp_app_password.replace(/\s+/g, '')}`).toString('base64')
-    : Buffer.from(`${tienda.wc_consumer_key}:${tienda.wc_consumer_secret}`).toString('base64');
+  if (!tienda.wp_user || !tienda.wp_app_password) {
+    throw new Error('Faltan wp_user / wp_app_password para subir media a WordPress');
+  }
 
   const wpHeaders = {
-    'Authorization': `Basic ${mediaAuth}`,
+    Authorization: 'Basic ' + Buffer.from(
+      `${tienda.wp_user}:${tienda.wp_app_password.replace(/\s+/g, '')}`
+    ).toString('base64'),
     'User-Agent': 'SyncTiendaVirtual/1.0',
   };
+  const wcHeaders = { ...getHeaders(tienda), 'User-Agent': 'SyncTiendaVirtual/1.0' };
+  const wp = `${tienda.wc_url}/wp-json/wp/v2`;
 
-  const idsToDelete = new Set<number>();
+  // Nombre determinístico: codigo-hash.ext  (el slug de WP queda predecible)
+  const parsed = path.parse(fileName);
+  const hash = crypto.createHash('sha256').update(image).digest('hex').slice(0, 10);
+  const slug = `${slugify(parsed.name)}-${hash}`;
+  const safeName = `${slug}${parsed.ext.toLowerCase()}`;
 
-  // 1A. Buscar en WordPress Media Library todos los archivos con "Subido a" = este producto
-  const mediaListRes = await fetch(
-    `${tienda.wc_url}/wp-json/wp/v2/media?parent=${woocommerce_id}&per_page=100&_=${Date.now()}`,
-    {
-      method: 'GET',
-      headers: {
-        ...wpHeaders,
-        'Cache-Control': 'no-cache',
-      },
-      signal: AbortSignal.timeout(45_000),
-    }
-  );
-
-  if (mediaListRes.ok) {
-    const mediaList = await mediaListRes.json();
-    if (Array.isArray(mediaList)) {
-      for (const item of mediaList) {
-        const id = Number(item?.id);
-        if (Number.isInteger(id) && id > 0) idsToDelete.add(id);
-      }
-    }
-  }
-
-  // 1B. También leer las imágenes asignadas en WooCommerce por si alguna no tiene post_parent
-  const currentProductRes = await fetch(
-    `${getBaseUrl(tienda)}/products/${woocommerce_id}?_=${Date.now()}`,
-    {
-      method: 'GET',
-      headers: {
-        ...getHeaders(tienda),
-        'User-Agent': 'SyncTiendaVirtual/1.0',
-        'Cache-Control': 'no-cache',
-      },
-      signal: AbortSignal.timeout(45_000),
-    }
-  );
-
-  if (currentProductRes.ok) {
-    const currentProduct = await currentProductRes.json();
-    if (Array.isArray(currentProduct.images)) {
-      for (const img of currentProduct.images) {
-        const id = Number(img?.id);
-        if (Number.isInteger(id) && id > 0) idsToDelete.add(id);
-      }
-    }
-  }
-
-  // 2. Desvincular y eliminar permanentemente las imágenes anteriores ANTES de subir la nueva
-  if (idsToDelete.size > 0) {
-    await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
-      method: 'PUT',
-      headers: {
-        ...getHeaders(tienda),
-        'User-Agent': 'SyncTiendaVirtual/1.0',
-      },
-      body: JSON.stringify({ images: [] }),
+  // Lecturas: si fallan, abortar (no seguir a ciegas)
+  const getJson = async (url: string, headers: Record<string, string>) => {
+    const r = await fetch(url, {
+      headers: { ...headers, 'Cache-Control': 'no-cache' },
       signal: AbortSignal.timeout(45_000),
     });
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status} ${await r.text()}`);
+    return r.json();
+  };
 
-    for (const oldId of idsToDelete) {
-      try {
-        let delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}?force=true`, {
-          method: 'DELETE',
-          headers: wpHeaders,
-          signal: AbortSignal.timeout(30_000),
-        });
+  // 1. Detectar imágenes anteriores
+  const product = await getJson(`${getBaseUrl(tienda)}/products/${woocommerce_id}?_=${Date.now()}`, wcHeaders);
 
-        // Fallback compatible con LiteSpeed/ModSecurity en Hostinger
-        if (delRes.status === 403 || delRes.status === 405) {
-          delRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media/${oldId}`, {
-            method: 'POST',
-            headers: {
-              ...wpHeaders,
-              'Content-Type': 'application/json',
-              'X-HTTP-Method-Override': 'DELETE',
-            },
-            body: JSON.stringify({ force: true }),
-            signal: AbortSignal.timeout(30_000),
-          });
-        }
+  const oldIds = new Set<number>();
+  for (const img of product.images ?? []) {
+    const id = Number(img?.id);
+    if (Number.isInteger(id) && id > 0) oldIds.add(id);
+  }
 
-        if (delRes.ok) {
-          console.log(`[ImageWatcher][${tienda.nombre}] Media anterior ${oldId} eliminada de WP.`);
-        } else {
-          const errBody = await delRes.text();
-          console.warn(`[ImageWatcher][${tienda.nombre}] Falló borrado de media ${oldId} (${delRes.status}): ${errBody}`);
-        }
-      } catch (err) {
-        console.warn(`[ImageWatcher][${tienda.nombre}] Error de red borrando media ${oldId}:`, err);
-      }
+  // En productos variables ?parent= arrastraría imágenes de variaciones: no se usa
+  if (product.type !== 'variable') {
+    const byParent = await getJson(
+      `${wp}/media?parent=${woocommerce_id}&per_page=100&_fields=id&_=${Date.now()}`,
+      wpHeaders
+    );
+    for (const m of byParent) {
+      const id = Number(m?.id);
+      if (Number.isInteger(id) && id > 0) oldIds.add(id);
     }
   }
 
-  // 3. Subir la nueva imagen (ya con el nombre de archivo libre, sin "-1")
-  const mediaRes = await fetch(`${tienda.wc_url}/wp-json/wp/v2/media`, {
-    method: 'POST',
-    headers: {
-      ...wpHeaders,
-      'Content-Disposition': `attachment; filename="${fileName}"`,
-      'Content-Type': mimeType,
-    },
-    body: Buffer.from(base64, 'base64'),
-    signal: AbortSignal.timeout(45_000),
-  });
+  // 2. ¿Ya existe esta misma imagen en WP (reintento o huérfano)? Reusarla
+  let newId: number | null = null;
+  const existing = await getJson(`${wp}/media?slug=${encodeURIComponent(slug)}&_fields=id`, wpHeaders);
+  if (Array.isArray(existing) && existing.length > 0) newId = Number(existing[0].id);
 
-  if (!mediaRes.ok) {
-    const err = await mediaRes.text();
-    throw new Error(`WP uploadMedia error: ${mediaRes.status} - ${err}`);
+  // 3. Subir solo si no existe (con post=ID para que nunca quede sin padre)
+  if (!newId) {
+    const up = await fetch(`${wp}/media?post=${woocommerce_id}`, {
+      method: 'POST',
+      headers: {
+        ...wpHeaders,
+        'Content-Disposition': `attachment; filename="${safeName}"`,
+        'Content-Type': mimeType,
+      },
+      body: new Uint8Array(image),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!up.ok) throw new Error(`WP uploadMedia error: ${up.status} - ${await up.text()}`);
+    newId = Number((await up.json()).id);
   }
 
-  const media = await mediaRes.json();
-
-  // 4. Asignar la imagen nueva al producto en WooCommerce
-  const productRes = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
+  // 4. Asignar como única imagen del producto
+  const put = await fetch(`${getBaseUrl(tienda)}/products/${woocommerce_id}`, {
     method: 'PUT',
-    headers: {
-      ...getHeaders(tienda),
-      'User-Agent': 'SyncTiendaVirtual/1.0',
-    },
-    body: JSON.stringify({
-      images: [{ id: media.id }],
-    }),
+    headers: wcHeaders,
+    body: JSON.stringify({ images: [{ id: newId }] }),
     signal: AbortSignal.timeout(45_000),
   });
+  if (!put.ok) {
+    // No se borra newId: el reintento lo encuentra por slug y lo reutiliza
+    throw new Error(`WC assign image error: ${put.status} - ${await put.text()}`);
+  }
 
-  if (!productRes.ok) {
-    const err = await productRes.text();
-    throw new Error(`WC updateProductImage error: ${productRes.status} - ${err}`);
+  // 5. Recién ahora borrar las anteriores (excluyendo la nueva)
+  oldIds.delete(newId);
+  for (const id of oldIds) {
+    try {
+      await wpDeleteMedia(tienda, id, wpHeaders);
+    } catch (err) {
+      console.warn(`[WC][${tienda.nombre}] Error de red borrando media ${id}:`, err);
+    }
   }
 }
+
 export async function getProductBySku(tienda: Tienda, sku: string): Promise<WCProduct | null> {
   const cleanSku = sku.trim();
   const res = await fetch(

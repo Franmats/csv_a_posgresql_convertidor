@@ -3,6 +3,7 @@ import { Tienda } from '../../../types/tienda';
 import { syncPendingProducts } from '../services/sync.service';
 
 const runningMap = new Map<number, boolean>();
+const START_STAGGER_MS = 20_000; // escalona el arranque para no pegarle a todos los WordPress a la vez
 
 async function tick(tienda: Tienda): Promise<void> {
   if (runningMap.get(tienda.id)) {
@@ -29,8 +30,10 @@ export async function startWCWorkers(): Promise<void> {
 
   console.log(`[WCWorker] ${tiendas.length} tiendas activas encontradas.`);
 
-  for (const tienda of tiendas) {
-    tick(tienda);
-    setInterval(() => tick(tienda), 2 * 60_000);
-  }
+  tiendas.forEach((tienda, i) => {
+    setTimeout(() => {
+      tick(tienda);
+      setInterval(() => tick(tienda), 2 * 60_000);
+    }, i * START_STAGGER_MS);
+  });
 }

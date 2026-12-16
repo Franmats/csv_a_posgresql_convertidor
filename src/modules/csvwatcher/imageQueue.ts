@@ -24,6 +24,9 @@ export function enqueueImage(filePath: string, tienda: Tienda): void {
   const parsed = path.parse(filePath);
   const ext = parsed.ext.toLowerCase();
 
+  // Nunca encolar archivos que ya están en carpetas de archivo (_rechazadas, _duplicadas, _procesadas)
+  if (path.basename(parsed.dir).startsWith('_')) return;
+
   // Ignora archivos temporales o formatos no soportados antes de tocar la cola
   if (!SUPPORTED_FORMATS.has(ext)) return;
 
